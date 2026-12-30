@@ -1,12 +1,12 @@
 {
   "expo": {
-    "name": "BizMint",
+    "name": "Mi Finanza",
     "slug": "bizmint",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
-    "backgroundColor": "#0B1220",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F6F4FE",
     "scheme": "bizmint",
     "ios": {
       "supportsTablet": true,
@@ -15,11 +15,12 @@
     "android": {
       "package": "com.bizmint.app",
       "adaptiveIcon": {
-        "backgroundColor": "#0B1220",
+        "backgroundColor": "#5A3FB0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -30,8 +31,17 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "backgroundColor": "#0B1220",
+          "backgroundColor": "#F6F4FE",
+          "imageWidth": 160,
           "resizeMode": "contain"
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#5A3FB0",
+          "defaultChannel": "pagos"
         }
       ]
     ]

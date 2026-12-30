@@ -1,331 +1,103 @@
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
-import {
-  AppState,
-  BudgetSettings,
-  Category,
-  Goal,
-  GoalEntry,
-  Movement,
-  Reminder,
-  SimItem,
-} from "../types";
-import { freshState, loadState, saveState } from "../storage";
-import { accountBalance, todayISO } from "../domain/finance";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { borrarTodo, cargar, guardar as guardarEstado } from "../lib/almacen";
+import { programar } from "../lib/avisos";
+import { estadoInicial, uid } from "../lib/datos";
+import { formatear } from "../lib/dinero";
+import { borrarPin } from "../lib/pin";
+import type { Coleccion, Estado } from "../types";
 
-interface AppContextValue {
-  state: AppState;
-  ready: boolean;
+type Elemento<C extends Coleccion> = Estado[C][number];
 
-  addMovement: (movement: Omit<Movement, "id">) => void;
-  updateMovement: (id: string, movement: Omit<Movement, "id">) => void;
-  removeMovement: (id: string) => void;
-
-  addCategory: (name: string, limit: number | null) => Category;
-  updateCategoryLimit: (id: string, limit: number | null) => void;
-  removeCategory: (id: string) => void;
-
-  adjustAccountBalance: (id: string, targetBalance: number) => void;
-
-  addReminder: (reminder: Omit<Reminder, "id">) => void;
-  updateReminder: (id: string, reminder: Omit<Reminder, "id">) => void;
-  removeReminder: (id: string) => void;
-
-  addGoal: (goal: Omit<Goal, "id" | "entries">) => void;
-  removeGoal: (id: string) => void;
-  addGoalEntry: (goalId: string, entry: Omit<GoalEntry, "id">) => void;
-  updateGoalEntry: (goalId: string, entryId: string, entry: Omit<GoalEntry, "id">) => void;
-  removeGoalEntry: (goalId: string, entryId: string) => void;
-
-  saveMonthSnapshot: () => void;
-  removeArchiveEntry: (id: string) => void;
-
-  addSimItem: (item: Omit<SimItem, "id">) => void;
-  removeSimItem: (id: string) => void;
-  clearSim: () => void;
-  setSimBase: (value: number | null) => void;
-
-  setCurrency: (currency: string) => void;
-  updateBudget: (budget: Partial<BudgetSettings>) => void;
-  setPremium: (value: boolean) => void;
+interface Valor {
+  estado: Estado;
+  listo: boolean;
+  /** La sesión está abierta y, si hay PIN, ya se escribió en este arranque. */
+  dentro: boolean;
+  entrar: () => void;
+  salir: () => void;
+  cambiar: (parcial: Partial<Estado> | ((e: Estado) => Estado)) => void;
+  /** Agrega, o reemplaza si ya existe un elemento con ese id. */
+  guardar: <C extends Coleccion>(c: C, item: Omit<Elemento<C>, "id"> & { id?: string }) => void;
+  borrar: (c: Coleccion, id: string) => void;
+  reiniciar: () => Promise<void>;
+  $: (centavos: number) => string;
 }
 
-const AppCtx = createContext<AppContextValue | null>(null);
-
-function uid(): string {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
+const Contexto = createContext<Valor | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<AppState>(freshState);
-  const [ready, setReady] = useState(false);
+  const [estado, setEstado] = useState<Estado>(estadoInicial);
+  const [listo, setListo] = useState(false);
+  const [desbloqueado, setDesbloqueado] = useState(false);
+  const [errorCarga, setErrorCarga] = useState<unknown>(null);
 
   useEffect(() => {
-    loadState().then((loaded) => {
-      setState(loaded);
-      setReady(true);
-    });
+    cargar().then((e) => {
+      setEstado(e);
+      setListo(true);
+    }, setErrorCarga);
   }, []);
 
   useEffect(() => {
-    if (ready) saveState(state);
-  }, [state, ready]);
+    if (listo) guardarEstado(estado).catch((e) => console.warn("No se pudo guardar", e));
+  }, [estado, listo]);
 
-  const addMovement = useCallback((movement: Omit<Movement, "id">) => {
-    setState((prev) => ({ ...prev, movements: [{ ...movement, id: uid() }, ...prev.movements] }));
+  const { avisos, moneda, movimientos, deudas, cuentas, recordatorios } = estado;
+  useEffect(() => {
+    if (listo) programar(estado);
+    // Solo cuando cambia algo que mueve un pago.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listo, avisos, moneda, movimientos, deudas, cuentas, recordatorios]);
+
+  const cambiar = useCallback<Valor["cambiar"]>((p) => {
+    setEstado((e) => (typeof p === "function" ? p(e) : { ...e, ...p }));
   }, []);
 
-  const updateMovement = useCallback((id: string, movement: Omit<Movement, "id">) => {
-    setState((prev) => ({
-      ...prev,
-      movements: prev.movements.map((m) => (m.id === id ? { ...movement, id } : m)),
-    }));
-  }, []);
-
-  const removeMovement = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, movements: prev.movements.filter((m) => m.id !== id) }));
-  }, []);
-
-  const addCategory = useCallback(
-    (name: string, limit: number | null): Category => {
-      const palette = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#3f9d3f", "#4a3aa7", "#e34948"];
-      const created: Category = {
-        id: uid(),
-        name,
-        limit,
-        color: palette[state.categories.length % palette.length],
-      };
-      setState((prev) => ({ ...prev, categories: [...prev.categories, created] }));
-      return created;
-    },
-    [state.categories.length]
-  );
-
-  const updateCategoryLimit = useCallback((id: string, limit: number | null) => {
-    setState((prev) => ({
-      ...prev,
-      categories: prev.categories.map((c) => (c.id === id ? { ...c, limit } : c)),
-    }));
-  }, []);
-
-  const removeCategory = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      categories: prev.categories.filter((c) => c.id !== id),
-      movements: prev.movements.map((m) => (m.categoryId === id ? { ...m, categoryId: null } : m)),
-    }));
-  }, []);
-
-  const adjustAccountBalance = useCallback((id: string, targetBalance: number) => {
-    setState((prev) => {
-      const account = prev.accounts.find((a) => a.id === id);
-      if (!account) return prev;
-      const current = accountBalance(account, prev.movements);
-      const delta = targetBalance - current;
-      return {
-        ...prev,
-        accounts: prev.accounts.map((a) =>
-          a.id === id ? { ...a, startBalance: (a.startBalance || 0) + delta } : a
-        ),
-      };
+  const guardar = useCallback<Valor["guardar"]>((c, item) => {
+    setEstado((e) => {
+      const lista = e[c] as { id: string }[];
+      const existe = lista.some((x) => x.id === item.id);
+      const nuevo = { ...item, id: item.id ?? uid() };
+      return { ...e, [c]: existe ? lista.map((x) => (x.id === nuevo.id ? nuevo : x)) : [...lista, nuevo] };
     });
   }, []);
 
-  const addReminder = useCallback((reminder: Omit<Reminder, "id">) => {
-    setState((prev) => ({ ...prev, reminders: [...prev.reminders, { ...reminder, id: uid() }] }));
+  const borrar = useCallback<Valor["borrar"]>((c, id) => {
+    setEstado((e) => ({ ...e, [c]: (e[c] as { id: string }[]).filter((x) => x.id !== id) }));
   }, []);
 
-  const updateReminder = useCallback((id: string, reminder: Omit<Reminder, "id">) => {
-    setState((prev) => ({
-      ...prev,
-      reminders: prev.reminders.map((r) => (r.id === id ? { ...reminder, id } : r)),
-    }));
+  const entrar = useCallback(() => {
+    setDesbloqueado(true);
+    setEstado((e) => ({ ...e, sesionAbierta: true }));
   }, []);
 
-  const removeReminder = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, reminders: prev.reminders.filter((r) => r.id !== id) }));
+  const salir = useCallback(() => {
+    setDesbloqueado(false);
+    setEstado((e) => ({ ...e, sesionAbierta: false }));
   }, []);
 
-  const addGoal = useCallback((goal: Omit<Goal, "id" | "entries">) => {
-    setState((prev) => ({ ...prev, goals: [...prev.goals, { ...goal, id: uid(), entries: [] }] }));
+  const reiniciar = useCallback(async () => {
+    await borrarPin();
+    await borrarTodo();
+    setDesbloqueado(false);
+    setEstado(estadoInicial());
   }, []);
 
-  const removeGoal = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
-  }, []);
+  const valor = useMemo<Valor>(() => ({
+    estado,
+    listo,
+    dentro: !!estado.perfil && estado.sesionAbierta && (desbloqueado || !estado.perfil.tienePin),
+    entrar, salir, cambiar, guardar, borrar, reiniciar,
+    $: (n) => formatear(n, estado.moneda),
+  }), [estado, listo, desbloqueado, entrar, salir, cambiar, guardar, borrar, reiniciar]);
 
-  const addGoalEntry = useCallback((goalId: string, entry: Omit<GoalEntry, "id">) => {
-    setState((prev) => ({
-      ...prev,
-      goals: prev.goals.map((g) =>
-        g.id === goalId ? { ...g, entries: [...g.entries, { ...entry, id: uid() }] } : g
-      ),
-    }));
-  }, []);
-
-  const updateGoalEntry = useCallback(
-    (goalId: string, entryId: string, entry: Omit<GoalEntry, "id">) => {
-      setState((prev) => ({
-        ...prev,
-        goals: prev.goals.map((g) =>
-          g.id === goalId
-            ? { ...g, entries: g.entries.map((e) => (e.id === entryId ? { ...entry, id: entryId } : e)) }
-            : g
-        ),
-      }));
-    },
-    []
-  );
-
-  const removeGoalEntry = useCallback((goalId: string, entryId: string) => {
-    setState((prev) => ({
-      ...prev,
-      goals: prev.goals.map((g) =>
-        g.id === goalId ? { ...g, entries: g.entries.filter((e) => e.id !== entryId) } : g
-      ),
-    }));
-  }, []);
-
-  const saveMonthSnapshot = useCallback(() => {
-    setState((prev) => {
-      const now = new Date();
-      const label = now.toLocaleDateString("es-ES", { month: "long", year: "numeric" });
-      const thisMonth = prev.movements.filter((m) => {
-        const d = new Date(m.date);
-        return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-      });
-      const ingresos = thisMonth.filter((m) => m.kind === "ingreso").reduce((s, m) => s + m.amount, 0);
-      const gastos = thisMonth.filter((m) => m.kind === "gasto").reduce((s, m) => s + m.amount, 0);
-      const restante = prev.accounts.reduce((s, a) => s + accountBalance(a, prev.movements), 0);
-      const categorias = prev.categories
-        .map((c) => ({
-          name: c.name,
-          color: c.color,
-          spent: thisMonth
-            .filter((m) => m.kind === "gasto" && m.categoryId === c.id)
-            .reduce((s, m) => s + m.amount, 0),
-        }))
-        .filter((c) => c.spent > 0);
-      return {
-        ...prev,
-        archive: [
-          ...prev.archive,
-          {
-            id: uid(),
-            label: label.charAt(0).toUpperCase() + label.slice(1),
-            closedAt: todayISO(),
-            ingresos,
-            gastos,
-            restante,
-            categorias,
-          },
-        ],
-      };
-    });
-  }, []);
-
-  const removeArchiveEntry = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, archive: prev.archive.filter((a) => a.id !== id) }));
-  }, []);
-
-  const addSimItem = useCallback((item: Omit<SimItem, "id">) => {
-    setState((prev) => ({ ...prev, simItems: [...prev.simItems, { ...item, id: uid() }] }));
-  }, []);
-
-  const removeSimItem = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, simItems: prev.simItems.filter((i) => i.id !== id) }));
-  }, []);
-
-  const clearSim = useCallback(() => {
-    setState((prev) => ({ ...prev, simItems: [] }));
-  }, []);
-
-  const setSimBase = useCallback((value: number | null) => {
-    setState((prev) => ({ ...prev, simBase: value }));
-  }, []);
-
-  const setCurrency = useCallback((currency: string) => {
-    setState((prev) => ({ ...prev, currency }));
-  }, []);
-
-  const updateBudget = useCallback((budget: Partial<BudgetSettings>) => {
-    setState((prev) => ({ ...prev, budget: { ...prev.budget, ...budget } }));
-  }, []);
-
-  const setPremium = useCallback((value: boolean) => {
-    setState((prev) => ({ ...prev, isPremium: value }));
-  }, []);
-
-  const value = useMemo(
-    () => ({
-      state,
-      ready,
-      addMovement,
-      updateMovement,
-      removeMovement,
-      addCategory,
-      updateCategoryLimit,
-      removeCategory,
-      adjustAccountBalance,
-      addReminder,
-      updateReminder,
-      removeReminder,
-      addGoal,
-      removeGoal,
-      addGoalEntry,
-      updateGoalEntry,
-      removeGoalEntry,
-      saveMonthSnapshot,
-      removeArchiveEntry,
-      addSimItem,
-      removeSimItem,
-      clearSim,
-      setSimBase,
-      setCurrency,
-      updateBudget,
-      setPremium,
-    }),
-    [
-      state,
-      ready,
-      addMovement,
-      updateMovement,
-      removeMovement,
-      addCategory,
-      updateCategoryLimit,
-      removeCategory,
-      adjustAccountBalance,
-      addReminder,
-      updateReminder,
-      removeReminder,
-      addGoal,
-      removeGoal,
-      addGoalEntry,
-      updateGoalEntry,
-      removeGoalEntry,
-      saveMonthSnapshot,
-      removeArchiveEntry,
-      addSimItem,
-      removeSimItem,
-      clearSim,
-      setSimBase,
-      setCurrency,
-      updateBudget,
-      setPremium,
-    ]
-  );
-
-  return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
+  // Si el teléfono no deja leer los datos, es mejor fallar que mostrar la app vacía y sobrescribirlos.
+  if (errorCarga) throw errorCarga;
+  return <Contexto.Provider value={valor}>{children}</Contexto.Provider>;
 }
 
-export function useApp(): AppContextValue {
-  const ctx = useContext(AppCtx);
-  if (!ctx) throw new Error("useApp must be used inside AppProvider");
-  return ctx;
+export function useApp(): Valor {
+  const v = useContext(Contexto);
+  if (!v) throw new Error("useApp debe usarse dentro de AppProvider");
+  return v;
 }
